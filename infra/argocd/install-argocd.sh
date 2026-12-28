@@ -19,6 +19,23 @@ kubectl --context docker-desktop apply --server-side --force-conflicts -n argocd
 echo "3) 컴포넌트 기동 대기 (수 분 소요될 수 있습니다)"
 kubectl --context docker-desktop -n argocd rollout status deploy/argocd-server --timeout=180s
 
+# 사내망은 GitHub TLS를 사내 CA로 재서명합니다. repo-server가 이 CA를 모르면
+# "x509: certificate signed by unknown authority"로 저장소를 읽지 못하므로
+# argocd-tls-certs-cm에 github.com용 CA를 등록합니다.
+CORP_CA="${CORP_CA:-$(cd "$(dirname "$0")/../.." && pwd)/product-service/corp-ca.pem}"
+if [ -f "$CORP_CA" ]; then
+  echo "3-1) 사내 CA를 github.com용으로 등록 ($CORP_CA)"
+  kubectl --context docker-desktop -n argocd create configmap argocd-tls-certs-cm \
+    --from-file=github.com="$CORP_CA" --dry-run=client -o yaml | \
+    kubectl --context docker-desktop -n argocd apply -f -
+  kubectl --context docker-desktop -n argocd label configmap argocd-tls-certs-cm \
+    app.kubernetes.io/name=argocd-tls-certs-cm app.kubernetes.io/part-of=argocd --overwrite
+  kubectl --context docker-desktop -n argocd rollout restart deploy/argocd-repo-server
+  kubectl --context docker-desktop -n argocd rollout status deploy/argocd-repo-server --timeout=180s
+else
+  echo "3-1) 사내 CA 파일이 없어 건너뜁니다 ($CORP_CA). 사내망이면 CORP_CA=<경로>로 다시 실행하세요."
+fi
+
 echo "4) 초기 admin 비밀번호"
 kubectl --context docker-desktop -n argocd get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' | base64 -d
